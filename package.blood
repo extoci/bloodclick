@@ -1,7 +1,7 @@
 /// Bloodclick: press the trackpad with three fingers to middle-click. See README.md.
 Package {
     name: "bloodclick"
-    version: "1.0.0"
+    version: "1.1.0"
     src: "src"
     entry: "bloodclick.main"
     ffi: Ffi {

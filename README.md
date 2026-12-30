@@ -1,3 +1,5 @@
+<img src="icon/icon.png" alt="" width="112">
+
 # Bloodclick
 
 Press the trackpad with three fingers to middle-click. For macOS, written in [Blood](https://blood-lang.org). No settings, menu or window.
@@ -8,7 +10,7 @@ It's a rewrite of [MiddleClick](https://github.com/artginzburg/MiddleClick) that
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="App size: Bloodclick 96 KB, MiddleClick 568 KB. Memory: Bloodclick 3.1 MB, MiddleClick 11.4 MB. CPU time in one minute of use: Bloodclick 48 ms, MiddleClick 95 ms. Lines of code: Bloodclick 274, MiddleClick 1,856." width="760">
+  <img src="docs/numbers-light.svg" alt="App size: Bloodclick 144 KB, MiddleClick 568 KB. Memory: Bloodclick 3.1 MB, MiddleClick 11.4 MB. CPU time in one minute of use: Bloodclick 48 ms, MiddleClick 95 ms. Lines of code: Bloodclick 298, MiddleClick 1,856." width="760">
 </picture>
 
 Both use next to no CPU while the trackpad is untouched. MiddleClick also does more, which is part of the difference. [All numbers](docs/numbers.md)
@@ -23,8 +25,15 @@ ditto -xk /tmp/Bloodclick.zip /Applications
 open /Applications/Bloodclick.app
 ```
 
-1. Allow it in System Settings → Privacy & Security → Accessibility.
-2. To start it with your Mac, add it in System Settings → General → Login Items.
+Then allow it in System Settings → Privacy & Security → **Device Control and Data Access** (called **Accessibility** before macOS 27). It starts working by itself, and it starts with your Mac from then on. You can turn that off in General → Login Items.
+
+If it isn't in the list or the switch does nothing, reset it and open it again:
+
+```sh
+pkill -x Bloodclick
+tccutil reset Accessibility io.extoci.bloodclick
+open /Applications/Bloodclick.app
+```
 
 The app isn't notarized by Apple. If you download it with a browser instead, macOS blocks it until you run `xattr -d com.apple.quarantine /Applications/Bloodclick.app`.
 

@@ -86,6 +86,14 @@ extern service Pads {
     @indirect fn stop(f: u64, pad: u64) -> i32
 }
 
+/// Objective-C, which only the first launch needs.
+extern service Objc {
+    @indirect fn class(get_class: u64, name: std.ffi.CStr) -> u64
+    @indirect fn selector(register: u64, name: std.ffi.CStr) -> u64
+    @indirect fn get(send: u64, to: u64, selector: u64) -> u64
+    @indirect fn try_it(send: u64, to: u64, selector: u64, error: u64) -> bool
+}
+
 @repr(C)
 @derive(Copy)
 struct TimerContext { version: i64, info: u64, retain: u64, release: u64, describe: u64 }
@@ -239,9 +247,20 @@ fn tap_open(info: u64) -> u64 needs { Mac } {
 /// modes won't do: CoreFoundation knows those by address, not by text.
 fn default_mode() -> u64 needs { Mac } { Mac.string(0, c"kCFRunLoopDefaultMode", 0x08000100) }
 
+/// Adds the app to Login Items. macOS tells the person, who can turn it off in System Settings.
+fn start_at_login() needs { Mac, Objc } {
+    let lib = Mac.dlopen(c"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement", 1)
+    let send = Mac.dlsym(lib, c"objc_msgSend")
+    let get_class = Mac.dlsym(lib, c"objc_getClass")
+    let register = Mac.dlsym(lib, c"sel_registerName")
+    if send == 0 || get_class == 0 || register == 0 { return }
+    let app = Objc.get(send, Objc.class(get_class, c"SMAppService"), Objc.selector(register, c"mainAppService"))
+    let _ = Objc.try_it(send, app, Objc.selector(register, c"registerAndReturnError:"), 0)
+}
+
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { Mac, Pads } {
+        provide { Mac, Pads, Objc } {
             let lib = Mac.dlopen(c"/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", 1)
             let touch = Touch {
                 list: Mac.dlsym(lib, c"MTDeviceCreateList")
@@ -262,7 +281,12 @@ pub fn main() -> u8 {
             let _ = Mac.io_watch(port, c"IOServiceFirstMatch", Mac.io_matching(c"AppleMultitouchDevice"), Mac.on_added(), info, mut found)
             drain(found)
 
-            if Mac.trusted() == 0 { let _ = Mac.ask() }
+            // Without the permission this is a first launch. Later ones leave Login Items alone, so
+            // turning it off there sticks.
+            if Mac.trusted() == 0 {
+                start_at_login()
+                let _ = Mac.ask()
+            }
             let context = TimerContext { version: 0, info, retain: 0, release: 0, describe: 0 }
             let timer = Mac.timer(0, Mac.now(), 5.0, 0, 0, Mac.on_tick(), context)
             Mac.tolerance(timer, 1.0)

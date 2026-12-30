@@ -8,8 +8,9 @@ mkdir -p build
 blood build bloodclick.main --release --opt z --lto full -o build/bloodclick
 app=Bloodclick.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
+cp icon/AppIcon.icns "$app/Contents/Resources/"
 cp build/bloodclick "$app/Contents/MacOS/Bloodclick"
 rm -r build
 codesign --force --options runtime --sign "${SIGN_ID:--}" "$app"

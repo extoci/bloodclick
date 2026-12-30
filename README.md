@@ -13,6 +13,23 @@ It's a rewrite of [MiddleClick](https://github.com/artginzburg/MiddleClick) that
 
 Both use next to no CPU while the trackpad is untouched. MiddleClick also does more, which is part of the difference. [All numbers](docs/numbers.md)
 
+## Install
+
+For Apple silicon, macOS 15 or newer:
+
+```sh
+curl -fL https://github.com/extoci/bloodclick/releases/latest/download/Bloodclick.zip -o /tmp/Bloodclick.zip
+ditto -xk /tmp/Bloodclick.zip /Applications
+open /Applications/Bloodclick.app
+```
+
+1. Allow it in System Settings → Privacy & Security → Accessibility.
+2. To start it with your Mac, add it in System Settings → General → Login Items.
+
+The app isn't notarized by Apple. If you download it with a browser instead, macOS blocks it until you run `xattr -d com.apple.quarantine /Applications/Bloodclick.app`.
+
+Only a press counts, not a tap. To quit, run `pkill -x Bloodclick`.
+
 ## Build
 
 ```sh
@@ -21,14 +38,6 @@ blood test
 ```
 
 `SIGN_ID="Apple Development: …" ./build.sh` signs it with your certificate, so macOS keeps its permission when you rebuild.
-
-## Use
-
-1. Move `Bloodclick.app` to `/Applications` and open it.
-2. Allow it in System Settings → Privacy & Security → Accessibility.
-3. To start it with your Mac, add it in System Settings → General → Login Items.
-
-Only a press counts, not a tap. To quit, run `pkill -x Bloodclick`.
 
 ## How it works
 

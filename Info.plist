@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>io.github.extoci.bloodclick</string>
+  <key>CFBundleIdentifier</key><string>io.extoci.bloodclick</string>
   <key>CFBundleName</key><string>Bloodclick</string>
   <key>CFBundleExecutable</key><string>Bloodclick</string>
   <key>CFBundlePackageType</key><string>APPL</string>

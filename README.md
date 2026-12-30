@@ -2,6 +2,8 @@
 
 # Bloodclick
 
+[![BloodPkg](https://bloodpkg.org/badge/extoci/bloodclick.svg)](https://bloodpkg.org/pkg/extoci/bloodclick/)
+
 Press the trackpad with three fingers to middle-click. For macOS, written in [Blood](https://blood-lang.org). No settings, menu or window.
 
 It's a rewrite of [MiddleClick](https://github.com/artginzburg/MiddleClick) that does only this one thing.

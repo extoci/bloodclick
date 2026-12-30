@@ -1,0 +1,57 @@
+namespace bloodclick
+
+/// Real mouse events, made but never posted, so running the tests clicks nothing.
+extern service Events {
+    fn make(source: u64, kind: u32, x: f64, y: f64, button: u32) -> u64 = "CGEventCreateMouseEvent"
+    fn kind(event: u64) -> u32 = "CGEventGetType"
+    fn field(event: u64, field: u32) -> i64 = "CGEventGetIntegerValueField"
+}
+
+/// Touches with `fingers`, sends one event through what the tap's callback runs, and returns its type and
+/// button afterwards.
+fn send(info: u64, fingers: i32, kind: u32) -> (u32, i64) needs { Events, Mac, std.Unsafe } {
+    fingers_at(info).write(fingers)
+    let event = Events.make(0, kind, 10.0, 10.0, if kind == RIGHT_DOWN || kind == RIGHT_UP { 1 } else { 0 })
+    click(kind, event, info)
+    let got = (Events.kind(event), Events.field(event, BUTTON_NUMBER))
+    Mac.release(event)
+    got
+}
+
+test "only three fingers make a middle click" {
+    provide { std.Unsafe, Events, Mac } {
+        let info = Mac.calloc(1, std.mem.size_of<Shared>())
+        for n in 0i32..6i32 {
+            let want: (u32, i64) = if n == 3 { (MIDDLE_DOWN, 2) } else { (LEFT_DOWN, 0) }
+            assert send(info, n, LEFT_DOWN) == want
+            let want: (u32, i64) = if n == 3 { (MIDDLE_UP, 2) } else { (LEFT_UP, 0) }
+            assert send(info, n, LEFT_UP) == want
+        }
+    }
+}
+
+test "a three-finger right press is a middle click too" {
+    provide { std.Unsafe, Events, Mac } {
+        let info = Mac.calloc(1, std.mem.size_of<Shared>())
+        assert send(info, 3, RIGHT_DOWN) == (MIDDLE_DOWN, 2)
+        assert send(info, 3, RIGHT_UP) == (MIDDLE_UP, 2)
+    }
+}
+
+test "lifting fingers first still ends the middle click, once" {
+    provide { std.Unsafe, Events, Mac } {
+        let info = Mac.calloc(1, std.mem.size_of<Shared>())
+        assert send(info, 3, LEFT_DOWN) == (MIDDLE_DOWN, 2)
+        assert send(info, 0, LEFT_UP) == (MIDDLE_UP, 2)
+        assert send(info, 0, LEFT_DOWN) == (LEFT_DOWN, 0)
+        assert send(info, 0, LEFT_UP) == (LEFT_UP, 0)
+    }
+}
+
+test "fingers landing after a normal press leave it a normal click" {
+    provide { std.Unsafe, Events, Mac } {
+        let info = Mac.calloc(1, std.mem.size_of<Shared>())
+        assert send(info, 1, LEFT_DOWN) == (LEFT_DOWN, 0)
+        assert send(info, 3, LEFT_UP) == (LEFT_UP, 0)
+    }
+}

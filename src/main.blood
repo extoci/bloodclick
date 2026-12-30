@@ -1,0 +1,274 @@
+/// Turns a three-finger trackpad press into a middle click. No settings, no menu, no window.
+///
+/// MultitouchSupport reports how many fingers are down, on a thread of its own. An event tap sees
+/// each left or right press on the main thread and rewrites it when that number is three. A
+/// timer waits for the Accessibility permission and starts the trackpads again after sleep.
+namespace bloodclick
+
+const FINGERS: i32 = 3
+
+/// What the callbacks share: one `calloc` block that lives as long as the program. The touch thread
+/// only ever writes `Shared.fingers`, and the main thread never writes the block back whole, so
+/// neither can undo what the other just wrote.
+@repr(C)
+@derive(Copy)
+struct Shared { fingers: i32, state: State }
+
+/// Belongs to the main thread.
+@repr(C)
+@derive(Copy)
+struct State {
+    /// A press was turned into a middle press, so its release has to be turned too.
+    held: u32
+    /// The event tap's mach port, or 0 without the Accessibility permission.
+    tap: u64
+    /// Total nanoseconds asleep when last looked at.
+    slept: u64
+    /// Ticks until the trackpads start again, or 0.
+    restart: u64
+    /// The trackpads being listened to, a CFArray, or 0.
+    pads: u64
+    touch: Touch
+}
+
+/// Functions from MultitouchSupport. It is private, so Blood won't link it by name.
+@repr(C)
+@derive(Copy)
+struct Touch { list: u64, listen: u64, unlisten: u64, start: u64, stop: u64 }
+
+extern service Mac {
+    @c_symbol("bloodclick_frame") fn on_frame() -> std.ffi.CFn<fn(u64, u64, i32, f64, i32, u64) -> i32>
+    @c_symbol("bloodclick_mouse") fn on_mouse() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    @c_symbol("bloodclick_tick") fn on_tick() -> std.ffi.CFn<fn(u64, u64)>
+    @c_symbol("bloodclick_added") fn on_added() -> std.ffi.CFn<fn(u64, u32)>
+
+    fn calloc(count: u64, size: u64) -> u64 = "calloc"
+    fn dlopen(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen"
+    fn dlsym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn clock(id: u32) -> u64 = "clock_gettime_nsec_np"
+
+    fn trusted() -> u8 = "AXIsProcessTrusted"
+    fn ask() -> bool = "CGRequestPostEventAccess"
+
+    fn tap_create(at: u32, place: u32, options: u32, mask: u64, f: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, info: u64) -> u64 = "CGEventTapCreate"
+    fn tap_enable(tap: u64, on: bool) = "CGEventTapEnable"
+    fn set_type(event: u64, kind: u32) = "CGEventSetType"
+    fn set_field(event: u64, field: u32, value: i64) = "CGEventSetIntegerValueField"
+
+    fn release(it: u64) = "CFRelease"
+    fn count(array: u64) -> i64 = "CFArrayGetCount"
+    fn at(array: u64, i: i64) -> u64 = "CFArrayGetValueAtIndex"
+    fn string(alloc: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn now() -> f64 = "CFAbsoluteTimeGetCurrent"
+    fn main_loop() -> u64 = "CFRunLoopGetMain"
+    fn run() = "CFRunLoopRun"
+    fn add_source(loop_ref: u64, source: u64, mode: u64) = "CFRunLoopAddSource"
+    fn add_timer(loop_ref: u64, timer: u64, mode: u64) = "CFRunLoopAddTimer"
+    fn timer(alloc: u64, first: f64, every: f64, flags: u64, order: i64, f: std.ffi.CFn<fn(u64, u64)>, context: TimerContext) -> u64 = "CFRunLoopTimerCreate"
+    fn fire_at(timer: u64, when: f64) = "CFRunLoopTimerSetNextFireDate"
+    fn tolerance(timer: u64, seconds: f64) = "CFRunLoopTimerSetTolerance"
+    fn port_source(alloc: u64, port: u64, order: i64) -> u64 = "CFMachPortCreateRunLoopSource"
+    fn port_invalidate(port: u64) = "CFMachPortInvalidate"
+
+    fn io_port(main_port: u32) -> u64 = "IONotificationPortCreate"
+    fn io_source(port: u64) -> u64 = "IONotificationPortGetRunLoopSource"
+    fn io_matching(name: std.ffi.CStr) -> u64 = "IOServiceMatching"
+    fn io_watch(port: u64, kind: std.ffi.CStr, matching: u64, f: std.ffi.CFn<fn(u64, u32)>, info: u64, mut found: u32) -> i32 = "IOServiceAddMatchingNotification"
+    fn io_next(iterator: u32) -> u32 = "IOIteratorNext"
+    fn io_release(object: u32) -> i32 = "IOObjectRelease"
+}
+
+extern service Pads {
+    @indirect fn list(f: u64) -> u64
+    @indirect fn listen(f: u64, pad: u64, callback: std.ffi.CFn<fn(u64, u64, i32, f64, i32, u64) -> i32>, info: u64) -> u8
+    @indirect fn unlisten(f: u64, pad: u64, callback: std.ffi.CFn<fn(u64, u64, i32, f64, i32, u64) -> i32>) -> u8
+    @indirect fn start(f: u64, pad: u64, mode: i32) -> i32
+    @indirect fn stop(f: u64, pad: u64) -> i32
+}
+
+@repr(C)
+@derive(Copy)
+struct TimerContext { version: i64, info: u64, retain: u64, release: u64, describe: u64 }
+
+const LEFT_DOWN: u32 = 1
+const LEFT_UP: u32 = 2
+const RIGHT_DOWN: u32 = 3
+const RIGHT_UP: u32 = 4
+const MIDDLE_DOWN: u32 = 25
+const MIDDLE_UP: u32 = 26
+/// macOS sends this instead of an event after switching a slow tap off.
+const TAP_TIMED_OUT: u32 = 0xFFFFFFFE
+const BUTTON_NUMBER: u32 = 3
+
+/// The type an event should become, or `None` to leave it alone.
+fn rewrite(mut held: u32, fingers: i32, kind: u32) -> Option<u32> {
+    if (kind == LEFT_DOWN || kind == RIGHT_DOWN) && fingers == FINGERS {
+        held = 1
+        return .Some(MIDDLE_DOWN)
+    }
+    if (kind == LEFT_UP || kind == RIGHT_UP) && held == 1 {
+        held = 0
+        return .Some(MIDDLE_UP)
+    }
+    .None
+}
+
+fn fingers_at(info: u64) -> std.ffi.MutPtr<i32> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(info) }
+
+fn state_at(info: u64) -> std.ffi.MutPtr<State> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<State>(info + std.mem.size_of<Shared>() - std.mem.size_of<State>())
+}
+
+/// Runs on MultitouchSupport's thread, about a hundred times a second while the trackpad is touched.
+/// Blood offers no atomics on C memory, but an aligned 32-bit store is one on every Mac this runs on.
+@c_fn("bloodclick_frame")
+fn frame(_pad: u64, _touches: u64, fingers: i32, _time: f64, _frame: i32, info: u64) -> i32 {
+    provide { std.Unsafe } { fingers_at(info).write(fingers) }
+    0
+}
+
+@c_fn("bloodclick_mouse")
+fn mouse(_proxy: u64, kind: u32, event: u64, info: u64) -> u64 {
+    provide { std.Unsafe } { provide { Mac } { click(kind, event, info) } }
+    event
+}
+
+fn click(kind: u32, event: u64, info: u64) needs { Mac, std.Unsafe } {
+    let s = state_at(info).read()
+    if kind == TAP_TIMED_OUT && s.tap != 0 { Mac.tap_enable(s.tap, true) }
+    let .Some(to) = rewrite(mut s.held, fingers_at(info).read(), kind) else { return }
+    // The next frame sets this again. If the trackpad just vanished there won't be one, and
+    // ordinary clicks must stay ordinary.
+    if to == MIDDLE_DOWN { fingers_at(info).write(0) }
+    state_at(info).write(s)
+    Mac.set_type(event, to)
+    Mac.set_field(event, BUTTON_NUMBER, 2)
+}
+
+/// A trackpad was connected. It needs a moment before it can be listened to.
+@c_fn("bloodclick_added")
+fn added(info: u64, found: u32) {
+    provide { std.Unsafe, Mac } {
+        drain(found)
+        let s = state_at(info).read()
+        s.restart = 1
+        state_at(info).write(s)
+    }
+}
+
+@c_fn("bloodclick_tick")
+fn tick(timer: u64, info: u64) {
+    provide { std.Unsafe } {
+        provide { Mac, Pads } {
+            let s = state_at(info).read()
+
+            let trusted = Mac.trusted() != 0
+            if trusted && s.tap == 0 { s.tap = tap_open(info) }
+            if !trusted && s.tap != 0 {
+                // A tap that outlives its permission can hold up every click on the Mac.
+                Mac.port_invalidate(s.tap)
+                Mac.release(s.tap)
+                s.tap = 0
+                s.held = 0
+            }
+
+            let slept = asleep()
+            if slept > s.slept + SECOND { s.restart = 2 }
+            s.slept = slept
+
+            if s.restart > 0 {
+                s.restart -= 1
+                if s.restart == 0 { listen(mut s, info) }
+            }
+            state_at(info).write(s)
+            if !trusted { Mac.fire_at(timer, Mac.now() + 0.5) }
+        }
+    }
+}
+
+const SECOND: u64 = 1000000000
+
+/// How long this Mac has slept since it started: one clock counts sleep and the other doesn't.
+fn asleep() -> u64 needs { Mac } {
+    let awake = Mac.clock(8)
+    let all = Mac.clock(4)
+    if all > awake { all - awake } else { 0 }
+}
+
+fn drain(iterator: u32) needs { Mac } {
+    while true {
+        let it = Mac.io_next(iterator)
+        if it == 0 { return }
+        let _ = Mac.io_release(it)
+    }
+}
+
+/// Listens to every trackpad there is now, instead of the ones before.
+fn listen(mut s: State, info: u64) needs { Mac, Pads, std.Unsafe } {
+    if s.pads != 0 {
+        for i in 0..Mac.count(s.pads) {
+            let pad = Mac.at(s.pads, i)
+            let _ = Pads.unlisten(s.touch.unlisten, pad, Mac.on_frame())
+            let _ = Pads.stop(s.touch.stop, pad)
+        }
+        Mac.release(s.pads)
+    }
+    fingers_at(info).write(0)
+    s.pads = Pads.list(s.touch.list)
+    if s.pads == 0 { return }
+    for i in 0..Mac.count(s.pads) {
+        let pad = Mac.at(s.pads, i)
+        let _ = Pads.listen(s.touch.listen, pad, Mac.on_frame(), info)
+        let _ = Pads.start(s.touch.start, pad, 0)
+    }
+}
+
+/// Starts seeing clicks. Returns 0 if macOS says no; the next tick tries again.
+fn tap_open(info: u64) -> u64 needs { Mac } {
+    let mask: u64 = 1 << LEFT_DOWN.to_u64() | 1 << LEFT_UP.to_u64() | 1 << RIGHT_DOWN.to_u64() | 1 << RIGHT_UP.to_u64()
+    // Before every other program, and allowed to change events.
+    let tap = Mac.tap_create(0, 0, 0, mask, Mac.on_mouse(), info)
+    if tap == 0 { return 0 }
+    let source = Mac.port_source(0, tap, 0)
+    Mac.add_source(Mac.main_loop(), source, default_mode())
+    Mac.release(source)
+    tap
+}
+
+/// The same text as `kCFRunLoopDefaultMode`, which is a variable and out of Blood's reach. The common
+/// modes won't do: CoreFoundation knows those by address, not by text.
+fn default_mode() -> u64 needs { Mac } { Mac.string(0, c"kCFRunLoopDefaultMode", 0x08000100) }
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { Mac, Pads } {
+            let lib = Mac.dlopen(c"/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", 1)
+            let touch = Touch {
+                list: Mac.dlsym(lib, c"MTDeviceCreateList")
+                listen: Mac.dlsym(lib, c"MTRegisterContactFrameCallbackWithRefcon")
+                unlisten: Mac.dlsym(lib, c"MTUnregisterContactFrameCallback")
+                start: Mac.dlsym(lib, c"MTDeviceStart")
+                stop: Mac.dlsym(lib, c"MTDeviceStop")
+            }
+            if touch.list == 0 || touch.listen == 0 || touch.unlisten == 0 || touch.start == 0 || touch.stop == 0 {
+                return 1
+            }
+            let info = Mac.calloc(1, std.mem.size_of<Shared>())
+            state_at(info).write(State { held: 0, tap: 0, slept: asleep(), restart: 1, pads: 0, touch })
+
+            let port = Mac.io_port(0)
+            Mac.add_source(Mac.main_loop(), Mac.io_source(port), default_mode())
+            let found: u32 = 0
+            let _ = Mac.io_watch(port, c"IOServiceFirstMatch", Mac.io_matching(c"AppleMultitouchDevice"), Mac.on_added(), info, mut found)
+            drain(found)
+
+            if Mac.trusted() == 0 { let _ = Mac.ask() }
+            let context = TimerContext { version: 0, info, retain: 0, release: 0, describe: 0 }
+            let timer = Mac.timer(0, Mac.now(), 5.0, 0, 0, Mac.on_tick(), context)
+            Mac.tolerance(timer, 1.0)
+            Mac.add_timer(Mac.main_loop(), timer, default_mode())
+            Mac.run()
+        }
+    }
+    0
+}
